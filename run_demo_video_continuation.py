@@ -78,7 +78,9 @@ def generate(args):
         scheduler = scheduler,
         dit = dit,
     )
+    pipe.enable_model_cpu_offload(local_rank)
     pipe.to(local_rank)
+    pipe.dit.enable_bsa()
 
     global_seed = 42
     seed = global_seed + global_rank
@@ -103,7 +105,7 @@ def generate(args):
         guidance_scale=4.0,
         generator=generator,
         use_kv_cache=True,
-        offload_kv_cache=False,
+        offload_kv_cache=True,
     )[0]
 
     if local_rank == 0:
@@ -136,7 +138,7 @@ def generate(args):
         guidance_scale=1.0,
         generator=generator,
         use_kv_cache=True,
-        offload_kv_cache=False,
+        offload_kv_cache=True,
         enhance_hf=False,
     )[0]
     pipe.dit.disable_all_loras()

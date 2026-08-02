@@ -87,6 +87,10 @@ class LongCatVideoPipeline:
         self._num_timesteps = 1000
         self._num_distill_sample_steps = 50
 
+        self._cpu_offload = False
+        self._offload_device = None
+        self._current_gpu_model = None
+
     def _get_t5_prompt_embeds(
         self,
         prompt: Union[str, List[str]] = None,
@@ -251,6 +255,7 @@ class LongCatVideoPipeline:
             latents = torch.randn(shape, generator=generator, device=device, dtype=dtype)
 
         if image is not None or video is not None:
+            self._load_to_gpu('vae')
             if isinstance(generator, list):
                 if len(generator) != batch_size:
                     raise ValueError(
@@ -279,6 +284,7 @@ class LongCatVideoPipeline:
 
             num_cond_latents = 1 + (num_cond_frames - 1) // self.vae_scale_factor_temporal
             latents[:, :, :num_cond_latents] = cond_latents
+            self._offload_to_cpu('vae')
 
         return latents
 
@@ -489,6 +495,7 @@ class LongCatVideoPipeline:
 
         # 3. Encode input prompt
         dit_dtype = self.dit.dtype
+        self._load_to_gpu('text_encoder')
 
         if context_parallel_util.get_cp_rank() == 0:
             (
@@ -522,6 +529,7 @@ class LongCatVideoPipeline:
                 negative_prompt_attention_mask = torch.zeros([batch_size, max_sequence_length], dtype=torch.int64, device=device)
                 context_parallel_util.cp_broadcast(negative_prompt_embeds)
                 context_parallel_util.cp_broadcast(negative_prompt_attention_mask)
+        self._offload_to_cpu('text_encoder')
         
         if self.do_classifier_free_guidance:
             prompt_embeds = torch.cat([negative_prompt_embeds, prompt_embeds], dim=0)
@@ -541,7 +549,7 @@ class LongCatVideoPipeline:
             height=height,
             width=width,
             num_frames=num_frames,
-            dtype=torch.float32,
+            dtype=dit_dtype,
             device=device,
             generator=generator,
             latents=latents,
@@ -550,6 +558,7 @@ class LongCatVideoPipeline:
             context_parallel_util.cp_broadcast(latents)
 
         # 6. Denoising loop
+        self._load_to_gpu('dit')
         if context_parallel_util.get_cp_size() > 1:
             torch.distributed.barrier(group=context_parallel_util.get_cp_group())
 
@@ -560,20 +569,23 @@ class LongCatVideoPipeline:
 
                 self._current_timestep = t
 
-                latent_model_input = torch.cat([latents] * 2) if self.do_classifier_free_guidance else latents
-                latent_model_input = latent_model_input.to(dit_dtype)
-
+                latent_model_input = latents.to(dit_dtype)
                 timestep = t.expand(latent_model_input.shape[0]).to(dit_dtype)
 
-                noise_pred = self.dit(
-                    hidden_states=latent_model_input,
-                    timestep=timestep,
-                    encoder_hidden_states=prompt_embeds,
-                    encoder_attention_mask=prompt_attention_mask,
-                )
-
                 if self.do_classifier_free_guidance:
-                    noise_pred_uncond, noise_pred_cond = noise_pred.chunk(2)
+                    batch_size_cfg = latent_model_input.shape[0]
+                    noise_pred_uncond = self.dit(
+                        hidden_states=latent_model_input,
+                        timestep=timestep,
+                        encoder_hidden_states=prompt_embeds[:batch_size_cfg],
+                        encoder_attention_mask=prompt_attention_mask[:batch_size_cfg],
+                    )
+                    noise_pred_cond = self.dit(
+                        hidden_states=latent_model_input,
+                        timestep=timestep,
+                        encoder_hidden_states=prompt_embeds[batch_size_cfg:],
+                        encoder_attention_mask=prompt_attention_mask[batch_size_cfg:],
+                    )
 
                     B = noise_pred_cond.shape[0]
                     positive = noise_pred_cond.reshape(B, -1)
@@ -585,6 +597,13 @@ class LongCatVideoPipeline:
                     # print(f'step i: {i} --> scale: {st_star}')
 
                     noise_pred = noise_pred_uncond * st_star + guidance_scale * (noise_pred_cond - noise_pred_uncond * st_star) 
+                else:
+                    noise_pred = self.dit(
+                        hidden_states=latent_model_input,
+                        timestep=timestep,
+                        encoder_hidden_states=prompt_embeds,
+                        encoder_attention_mask=prompt_attention_mask,
+                    )
 
                 # negate for scheduler compatibility
                 noise_pred = -noise_pred
@@ -599,10 +618,13 @@ class LongCatVideoPipeline:
         self._current_timestep = None
 
         if not output_type == "latent":
+            self._offload_to_cpu('dit')
+            self._load_to_gpu('vae')
             latents = latents.to(self.vae.dtype)
             latents = self.denormalize_latents(latents)
             output_video = self.vae.decode(latents, return_dict=False)[0]
             output_video = self.video_processor.postprocess_video(output_video, output_type=output_type)
+            self._offload_to_cpu('vae')
         else:
             output_video = latents
 
@@ -705,6 +727,7 @@ class LongCatVideoPipeline:
 
         # 3. Encode input prompt
         dit_dtype = self.dit.dtype
+        self._load_to_gpu('text_encoder')
 
         if context_parallel_util.get_cp_rank() == 0:
             (
@@ -738,6 +761,7 @@ class LongCatVideoPipeline:
                 negative_prompt_attention_mask = torch.zeros([batch_size, max_sequence_length], dtype=torch.int64, device=device)
                 context_parallel_util.cp_broadcast(negative_prompt_embeds)
                 context_parallel_util.cp_broadcast(negative_prompt_attention_mask)
+        self._offload_to_cpu('text_encoder')
 
         if self.do_classifier_free_guidance:
             prompt_embeds = torch.cat([negative_prompt_embeds, prompt_embeds], dim=0)
@@ -762,7 +786,7 @@ class LongCatVideoPipeline:
             width=width,
             num_frames=num_frames,
             num_cond_frames=1, 
-            dtype=torch.float32,
+            dtype=dit_dtype,
             device=device,
             generator=generator,
             latents=latents,
@@ -771,6 +795,7 @@ class LongCatVideoPipeline:
             context_parallel_util.cp_broadcast(latents)
 
         # 6. Denoising loop
+        self._load_to_gpu('dit')
         if context_parallel_util.get_cp_size() > 1:
             torch.distributed.barrier(group=context_parallel_util.get_cp_group())
 
@@ -781,23 +806,27 @@ class LongCatVideoPipeline:
 
                 self._current_timestep = t
 
-                latent_model_input = torch.cat([latents] * 2) if self.do_classifier_free_guidance else latents
-                latent_model_input = latent_model_input.to(dit_dtype)
-
+                latent_model_input = latents.to(dit_dtype)
                 timestep = t.expand(latent_model_input.shape[0]).to(dit_dtype)
                 timestep = timestep.unsqueeze(-1).repeat(1, latent_model_input.shape[2])
                 timestep[:, :1] = 0
 
-                noise_pred = self.dit(
-                    hidden_states=latent_model_input,
-                    timestep=timestep,
-                    encoder_hidden_states=prompt_embeds,
-                    encoder_attention_mask=prompt_attention_mask,
-                    num_cond_latents=1,
-                )
-
                 if self.do_classifier_free_guidance:
-                    noise_pred_uncond, noise_pred_cond = noise_pred.chunk(2)
+                    batch_size_cfg = latent_model_input.shape[0]
+                    noise_pred_uncond = self.dit(
+                        hidden_states=latent_model_input,
+                        timestep=timestep,
+                        encoder_hidden_states=prompt_embeds[:batch_size_cfg],
+                        encoder_attention_mask=prompt_attention_mask[:batch_size_cfg],
+                        num_cond_latents=1,
+                    )
+                    noise_pred_cond = self.dit(
+                        hidden_states=latent_model_input,
+                        timestep=timestep,
+                        encoder_hidden_states=prompt_embeds[batch_size_cfg:],
+                        encoder_attention_mask=prompt_attention_mask[batch_size_cfg:],
+                        num_cond_latents=1,
+                    )
                     
                     B = noise_pred_cond.shape[0]
                     positive = noise_pred_cond.reshape(B, -1)
@@ -809,6 +838,14 @@ class LongCatVideoPipeline:
                     # print(f'step i: {i} --> scale: {st_star}')
 
                     noise_pred = noise_pred_uncond * st_star + guidance_scale * (noise_pred_cond - noise_pred_uncond * st_star)
+                else:
+                    noise_pred = self.dit(
+                        hidden_states=latent_model_input,
+                        timestep=timestep,
+                        encoder_hidden_states=prompt_embeds,
+                        encoder_attention_mask=prompt_attention_mask,
+                        num_cond_latents=1,
+                    )
 
                 # negate for scheduler compatibility
                 noise_pred = -noise_pred
@@ -823,10 +860,13 @@ class LongCatVideoPipeline:
         self._current_timestep = None
 
         if not output_type == "latent":
+            self._offload_to_cpu('dit')
+            self._load_to_gpu('vae')
             latents = latents.to(self.vae.dtype)
             latents = self.denormalize_latents(latents)
             output_video = self.vae.decode(latents, return_dict=False)[0]
             output_video = self.video_processor.postprocess_video(output_video, output_type=output_type)
+            self._offload_to_cpu('vae')
         else:
             output_video = latents
 
@@ -938,6 +978,7 @@ class LongCatVideoPipeline:
 
         # 3. Encode input prompt
         dit_dtype = self.dit.dtype
+        self._load_to_gpu('text_encoder')
 
         if context_parallel_util.get_cp_rank() == 0:
             (
@@ -971,6 +1012,7 @@ class LongCatVideoPipeline:
                 negative_prompt_attention_mask = torch.zeros([batch_size, max_sequence_length], dtype=torch.int64, device=device)
                 context_parallel_util.cp_broadcast(negative_prompt_embeds)
                 context_parallel_util.cp_broadcast(negative_prompt_attention_mask)
+        self._offload_to_cpu('text_encoder')
 
         if self.do_classifier_free_guidance:
             prompt_embeds = torch.cat([negative_prompt_embeds, prompt_embeds], dim=0)
@@ -1016,6 +1058,7 @@ class LongCatVideoPipeline:
         num_cond_latents = 1 + (num_cond_frames - 1) // self.vae_scale_factor_temporal
         
         # 6. Denoising loop
+        self._load_to_gpu('dit')
         if context_parallel_util.get_cp_size() > 1:
             torch.distributed.barrier(group=context_parallel_util.get_cp_group())
 
@@ -1034,25 +1077,31 @@ class LongCatVideoPipeline:
 
                 self._current_timestep = t
 
-                latent_model_input = torch.cat([latents] * 2) if self.do_classifier_free_guidance else latents
-                latent_model_input = latent_model_input.to(dit_dtype)
+                latent_model_input = latents.to(dit_dtype)
 
                 timestep = t.expand(latent_model_input.shape[0]).to(dit_dtype)
                 timestep = timestep.unsqueeze(-1).repeat(1, latent_model_input.shape[2])
                 if not use_kv_cache:
                     timestep[:, :num_cond_latents] = 0
 
-                noise_pred = self.dit(
-                    hidden_states=latent_model_input,
-                    timestep=timestep,
-                    encoder_hidden_states=prompt_embeds,
-                    encoder_attention_mask=prompt_attention_mask,
-                    num_cond_latents=num_cond_latents,
-                    kv_cache_dict=kv_cache_dict
-                )
-
                 if self.do_classifier_free_guidance:
-                    noise_pred_uncond, noise_pred_cond = noise_pred.chunk(2)
+                    batch_size_cfg = latent_model_input.shape[0]
+                    noise_pred_uncond = self.dit(
+                        hidden_states=latent_model_input,
+                        timestep=timestep,
+                        encoder_hidden_states=prompt_embeds[:batch_size_cfg],
+                        encoder_attention_mask=prompt_attention_mask[:batch_size_cfg],
+                        num_cond_latents=num_cond_latents,
+                        kv_cache_dict=kv_cache_dict
+                    )
+                    noise_pred_cond = self.dit(
+                        hidden_states=latent_model_input,
+                        timestep=timestep,
+                        encoder_hidden_states=prompt_embeds[batch_size_cfg:],
+                        encoder_attention_mask=prompt_attention_mask[batch_size_cfg:],
+                        num_cond_latents=num_cond_latents,
+                        kv_cache_dict=kv_cache_dict
+                    )
                     
                     B = noise_pred_cond.shape[0]
                     positive = noise_pred_cond.reshape(B, -1)
@@ -1064,6 +1113,15 @@ class LongCatVideoPipeline:
                     # print(f'step i: {i} --> scale: {st_star}')
 
                     noise_pred = noise_pred_uncond * st_star + guidance_scale * (noise_pred_cond - noise_pred_uncond * st_star)
+                else:
+                    noise_pred = self.dit(
+                        hidden_states=latent_model_input,
+                        timestep=timestep,
+                        encoder_hidden_states=prompt_embeds,
+                        encoder_attention_mask=prompt_attention_mask,
+                        num_cond_latents=num_cond_latents,
+                        kv_cache_dict=kv_cache_dict
+                    )
                 
                 # negate for scheduler compatibility
                 noise_pred = -noise_pred
@@ -1084,10 +1142,13 @@ class LongCatVideoPipeline:
         self._current_timestep = None
 
         if not output_type == "latent":
+            self._offload_to_cpu('dit')
+            self._load_to_gpu('vae')
             latents = latents.to(self.vae.dtype)
             latents = self.denormalize_latents(latents)
             output_video = self.vae.decode(latents, return_dict=False)[0]
             output_video = self.video_processor.postprocess_video(output_video, output_type=output_type)
+            self._offload_to_cpu('vae')
         else:
             output_video = latents
         
@@ -1185,6 +1246,7 @@ class LongCatVideoPipeline:
 
         # 3. Encode input prompt
         dit_dtype = self.dit.dtype
+        self._load_to_gpu('text_encoder')
 
         if context_parallel_util.get_cp_rank() == 0:
             (
@@ -1209,6 +1271,7 @@ class LongCatVideoPipeline:
             prompt_attention_mask = torch.zeros([batch_size, max_sequence_length], dtype=torch.int64, device=device)
             context_parallel_util.cp_broadcast(prompt_embeds)
             context_parallel_util.cp_broadcast(prompt_attention_mask)
+        self._offload_to_cpu('text_encoder')
         
         # 4. Prepare timesteps
         sigmas = self.get_timesteps_sigmas(num_inference_steps)
@@ -1254,11 +1317,13 @@ class LongCatVideoPipeline:
         pad_back = video_UP[:, :, -1:].repeat(1, 1, num_noise_frames_added, 1, 1)
         video_UP = torch.cat([pad_front, video_UP, pad_back], dim=2)
             
+        self._load_to_gpu('vae')
         latent_up = retrieve_latents(self.vae.encode(video_UP))
         latent_up = self.normalize_latents(latent_up)
         latent_up = (1 - t_thresh) * latent_up + t_thresh * torch.randn_like(latent_up).contiguous()
         del video_DOWN, video_UP, stage1_video
         torch_gc()
+        self._offload_to_cpu('vae')
 
         num_channels_latents = self.dit.config.in_channels
 
@@ -1277,7 +1342,7 @@ class LongCatVideoPipeline:
             height=height,
             width=width,
             num_cond_frames=num_cond_frames,
-            dtype=torch.float32,
+            dtype=dit_dtype,
             device=device,
             generator=generator,
             latents=latent_up,
@@ -1287,6 +1352,7 @@ class LongCatVideoPipeline:
             context_parallel_util.cp_broadcast(latents)
 
         # 6. Denoising loop
+        self._load_to_gpu('dit')
         if context_parallel_util.get_cp_size() > 1:
             torch.distributed.barrier(group=context_parallel_util.get_cp_group())
 
@@ -1326,16 +1392,59 @@ class LongCatVideoPipeline:
         self._current_timestep = None
 
         if not output_type == "latent":
+            self._offload_to_cpu('dit')
+            self._load_to_gpu('vae')
             latents = latents.to(self.vae.dtype)
             latents = self.denormalize_latents(latents)
             output_video = self.vae.decode(latents, return_dict=False)[0]
             output_video = self.video_processor.postprocess_video(output_video, output_type=output_type)
             output_video = output_video[:, num_cond_frames_added: new_frame_size+num_cond_frames_added]
+            self._offload_to_cpu('vae')
         else:
             output_video = latents
 
         return output_video
     
+
+    def enable_model_cpu_offload(self, device: int = 0):
+        self._cpu_offload = True
+        self._offload_device = torch.device(f"cuda:{device}")
+        self._current_gpu_model = None
+
+    def _load_to_gpu(self, model_name: str):
+        if not self._cpu_offload:
+            return
+        model = getattr(self, model_name, None)
+        if model is None:
+            return
+        if self._current_gpu_model == model_name:
+            return
+        if self._current_gpu_model is not None:
+            self._offload_to_cpu(self._current_gpu_model)
+        setattr(self, model_name, model.to(self._offload_device, non_blocking=True))
+        if model_name == 'dit':
+            if hasattr(self.dit, 'lora_dict') and self.dit.lora_dict:
+                for lora_network in self.dit.lora_dict.values():
+                    for lora in lora_network.loras:
+                        lora.to(self._offload_device, non_blocking=True)
+        self._current_gpu_model = model_name
+        torch.cuda.empty_cache()
+
+    def _offload_to_cpu(self, model_name: str):
+        if not self._cpu_offload:
+            return
+        model = getattr(self, model_name, None)
+        if model is None:
+            return
+        setattr(self, model_name, model.to("cpu", non_blocking=True))
+        if model_name == 'dit':
+            if hasattr(self.dit, 'lora_dict') and self.dit.lora_dict:
+                for lora_network in self.dit.lora_dict.values():
+                    for lora in lora_network.loras:
+                        lora.to("cpu", non_blocking=True)
+        if self._current_gpu_model == model_name:
+            self._current_gpu_model = None
+        torch.cuda.empty_cache()
 
     def to(self, device: str | torch.device):
         """
@@ -1348,6 +1457,8 @@ class LongCatVideoPipeline:
             Self
         """
         self.device = device
+        if self._cpu_offload:
+            return self
         if self.dit is not None:
             self.dit = self.dit.to(device, non_blocking=True)
             if hasattr(self.dit, 'lora_dict') and self.dit.lora_dict:

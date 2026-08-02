@@ -64,7 +64,9 @@ def generate(args):
         scheduler = scheduler,
         dit = dit,
     )
+    pipe.enable_model_cpu_offload(local_rank)
     pipe.to(local_rank)
+    pipe.dit.enable_bsa()
 
     global_seed = 42
     seed = global_seed + global_rank
