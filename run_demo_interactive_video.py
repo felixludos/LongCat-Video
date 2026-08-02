@@ -8,7 +8,7 @@ import torch
 import torch.distributed as dist
 
 from transformers import AutoTokenizer, UMT5EncoderModel
-from torchvision.io import write_video
+from longcat_video.utils.video_io import write_video
 
 from longcat_video.pipeline_longcat_video import LongCatVideoPipeline
 from longcat_video.modules.scheduling_flow_match_euler_discrete import FlowMatchEulerDiscreteScheduler
