@@ -14,6 +14,7 @@ from longcat_video.pipeline_longcat_video import LongCatVideoPipeline
 from longcat_video.modules.scheduling_flow_match_euler_discrete import FlowMatchEulerDiscreteScheduler
 from longcat_video.modules.autoencoder_kl_wan import AutoencoderKLWan
 from longcat_video.modules.longcat_video_dit import LongCatVideoTransformer3DModel
+from longcat_video.modules.quantization import load_quantized_non_avatar_dit
 from longcat_video.context_parallel import context_parallel_util
 from longcat_video.context_parallel.context_parallel_util import init_context_parallel
 
@@ -33,6 +34,7 @@ def generate(args):
     checkpoint_dir = args.checkpoint_dir
     context_parallel_size = args.context_parallel_size
     enable_compile = args.enable_compile
+    use_int8 = args.use_int8
 
     # prepare distributed environment
     rank = int(os.environ['RANK'])
@@ -52,7 +54,11 @@ def generate(args):
     text_encoder = UMT5EncoderModel.from_pretrained(checkpoint_dir, subfolder="text_encoder", torch_dtype=torch.bfloat16)
     vae = AutoencoderKLWan.from_pretrained(checkpoint_dir, subfolder="vae", torch_dtype=torch.bfloat16)
     scheduler = FlowMatchEulerDiscreteScheduler.from_pretrained(checkpoint_dir, subfolder="scheduler", torch_dtype=torch.bfloat16)
-    dit = LongCatVideoTransformer3DModel.from_pretrained(checkpoint_dir, subfolder="dit", cp_split_hw=cp_split_hw, torch_dtype=torch.bfloat16)
+    if use_int8:
+        print("[INFO] Loading INT8 quantized non-avatar DiT model...")
+        dit = load_quantized_non_avatar_dit(checkpoint_dir, subfolder="dit_int8", cp_split_hw=cp_split_hw)
+    else:
+        dit = LongCatVideoTransformer3DModel.from_pretrained(checkpoint_dir, subfolder="dit", cp_split_hw=cp_split_hw, torch_dtype=torch.bfloat16)
 
     if enable_compile:
         dit = torch.compile(dit)
@@ -165,6 +171,11 @@ def _parse_args():
     parser.add_argument(
         '--enable_compile',
         action='store_true',
+    )
+    parser.add_argument(
+        '--use_int8',
+        action='store_true',
+        help='Use INT8 quantized non-avatar DiT from checkpoint_dir/dit_int8.',
     )
 
     args = parser.parse_args()

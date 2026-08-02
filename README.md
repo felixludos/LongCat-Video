@@ -117,6 +117,19 @@ torchrun run_demo_text_to_video.py --checkpoint_dir=./weights/LongCat-Video --en
 torchrun --nproc_per_node=2 run_demo_text_to_video.py --context_parallel_size=2 --checkpoint_dir=./weights/LongCat-Video --enable_compile
 ```
 
+> Non-avatar INT8 (optional):
+> 1. Convert the non-avatar DiT checkpoint once:
+> ```shell
+> /home/web/ai/LongCat-Video/.venv/bin/python tools/quantize_non_avatar_dit.py --checkpoint_dir=./weights/LongCat-Video
+> ```
+> 2. Run with INT8 DiT weights:
+> ```shell
+> torchrun run_demo_text_to_video.py --checkpoint_dir=./weights/LongCat-Video --use_int8
+> ```
+> Notes:
+> - INT8 expects quantized files in `./weights/LongCat-Video/dit_int8`.
+> - `--enable_compile` can increase peak memory in some environments.
+
 ### Run Image-to-Video
 
 ```shell

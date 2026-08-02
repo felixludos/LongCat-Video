@@ -1,7 +1,7 @@
 import os
 import json
 import shutil
-from typing import Optional, Set
+from typing import Optional, Set, Type
 
 import torch
 import torch.nn as nn
@@ -155,19 +155,7 @@ def save_quantized_state_dict(model: nn.Module, save_dir: str, config_source_dir
     print(f"Saved {len(shards)} shard(s) to {save_dir}")
 
 
-def load_quantized_dit(checkpoint_dir: str, subfolder: str = "base_model_int8", **kwargs):
-    """Load a quantized DiT model.
-
-    Args:
-        checkpoint_dir: Base checkpoint directory.
-        subfolder: Subfolder containing quantized weights (default: 'base_model_int8').
-        **kwargs: Additional kwargs passed to the model constructor (e.g., cp_split_hw).
-
-    Returns:
-        The quantized DiT model ready for inference.
-    """
-    from .avatar.longcat_video_dit_avatar import LongCatVideoAvatarTransformer3DModel
-
+def _load_quantized_model(checkpoint_dir: str, subfolder: str, model_class: Type[nn.Module], **kwargs):
     quantized_dir = os.path.join(checkpoint_dir, subfolder)
 
     # Load config
@@ -185,7 +173,7 @@ def load_quantized_dit(checkpoint_dir: str, subfolder: str = "base_model_int8", 
     config.update(kwargs)
 
     # Instantiate model (empty weights)
-    model = LongCatVideoAvatarTransformer3DModel(**config)
+    model = model_class(**config)
 
     # Replace Linear layers with QuantizedLinear (empty)
     skip_patterns = DEFAULT_SKIP_PATTERNS
@@ -237,3 +225,27 @@ def load_quantized_dit(checkpoint_dir: str, subfolder: str = "base_model_int8", 
                 param.data = param.data.to(torch.bfloat16)
 
     return model
+
+
+def load_quantized_dit(checkpoint_dir: str, subfolder: str = "base_model_int8", **kwargs):
+    """Load an INT8 quantized avatar DiT model."""
+    from .avatar.longcat_video_dit_avatar import LongCatVideoAvatarTransformer3DModel
+
+    return _load_quantized_model(
+        checkpoint_dir=checkpoint_dir,
+        subfolder=subfolder,
+        model_class=LongCatVideoAvatarTransformer3DModel,
+        **kwargs,
+    )
+
+
+def load_quantized_non_avatar_dit(checkpoint_dir: str, subfolder: str = "dit_int8", **kwargs):
+    """Load an INT8 quantized non-avatar DiT model."""
+    from .longcat_video_dit import LongCatVideoTransformer3DModel
+
+    return _load_quantized_model(
+        checkpoint_dir=checkpoint_dir,
+        subfolder=subfolder,
+        model_class=LongCatVideoTransformer3DModel,
+        **kwargs,
+    )
