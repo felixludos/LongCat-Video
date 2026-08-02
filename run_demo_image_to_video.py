@@ -126,6 +126,10 @@ def generate(args):
         generator=generator,
     )[0]
     pipe.dit.disable_all_loras()
+    pipe.dit.lora_dict.pop('cfg_step_lora', None)
+    if getattr(pipe, "_cpu_offload", False):
+        pipe._offload_to_cpu('dit')
+    torch_gc()
 
     if local_rank == 0:
         output_processed = [(output_distill[i] * 255).astype(np.uint8) for i in range(output_distill.shape[0])]
@@ -136,6 +140,10 @@ def generate(args):
         write_video("output_i2v_distill.mp4", output_processed_tensor, fps=15, video_codec="libx264", options={"crf": f"{18}"})
 
     ### i2v refinement (720p)
+    if getattr(pipe, "_cpu_offload", False):
+        pipe._offload_to_cpu('dit')
+    torch_gc()
+
     refinement_lora_path = os.path.join(checkpoint_dir, 'lora/refinement_lora.safetensors')
     pipe.dit.load_lora(refinement_lora_path, 'refinement_lora')
     pipe.dit.enable_loras(['refinement_lora'])
@@ -161,6 +169,10 @@ def generate(args):
 
     pipe.dit.disable_all_loras()
     pipe.dit.disable_bsa()
+    pipe.dit.lora_dict.pop('refinement_lora', None)
+    if getattr(pipe, "_cpu_offload", False):
+        pipe._offload_to_cpu('dit')
+    torch_gc()
 
     if local_rank == 0:
         output_refine = [(output_refine[i] * 255).astype(np.uint8) for i in range(output_refine.shape[0])]
