@@ -36,6 +36,14 @@ def generate(args):
     enable_compile = args.enable_compile
     use_int8 = args.use_int8
 
+    # INT8 path still has large activation peaks in 720p temporal refinement.
+    # Use a lower-memory refinement profile by default for non-avatar INT8 runs.
+    if use_int8:
+        spatial_refine_only = True
+        refine_steps = 5
+    else:
+        refine_steps = 50
+
     # prepare distributed environment
     rank = int(os.environ['RANK'])
     num_gpus = torch.cuda.device_count()
@@ -149,7 +157,7 @@ def generate(args):
     output_refine = pipe.generate_refine(
         prompt=prompt,
         stage1_video=stage1_video,
-        num_inference_steps=50,
+        num_inference_steps=refine_steps,
         generator=generator,
         spatial_refine_only=spatial_refine_only
     )[0]
