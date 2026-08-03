@@ -54,6 +54,9 @@ For more detail, please refer to the comprehensive [***LongCat-Video Technical R
 
 ## Quick Start
 
+> 📖 Running the BentoML serving stack (HTTP service, Temporal worker, MinIO) for the
+> Avatar pipeline? See **[DEVELOPMENT.md](DEVELOPMENT.md)** for a step-by-step guide.
+
 ### Installation
 
 Clone the repo:

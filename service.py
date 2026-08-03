@@ -40,16 +40,47 @@ MODEL_TYPE = os.environ.get("AVATAR_MODEL_TYPE", "avatar-v1.5")
 USE_INT8 = os.environ.get("AVATAR_USE_INT8", "1") == "1"
 USE_DISTILL = os.environ.get("AVATAR_USE_DISTILL", "1") == "1"
 
-if MODEL_TYPE == "avatar-v1.5":
-    SAVE_FPS = 25
-    AUDIO_STRIDE = 1
-elif MODEL_TYPE == "avatar-v1.0":
-    SAVE_FPS = 16
-    AUDIO_STRIDE = 2
-else:
-    raise ValueError(f"Unsupported MODEL_TYPE: {MODEL_TYPE}. Expected 'avatar-v1.0' or 'avatar-v1.5'.")
-
 NUM_COND_FRAMES = 13
+
+
+def resolve_model_meta(model_type: str) -> tuple[int, int]:
+    """Return (save_fps, audio_stride) for the given avatar model type."""
+    if model_type == "avatar-v1.5":
+        return 25, 1
+    if model_type == "avatar-v1.0":
+        return 16, 2
+    raise ValueError(
+        f"Unsupported MODEL_TYPE: {model_type}. Expected 'avatar-v1.0' or 'avatar-v1.5'."
+    )
+
+
+SAVE_FPS, AUDIO_STRIDE = resolve_model_meta(MODEL_TYPE)
+
+
+def normalize_num_frames(num_frames: int) -> int:
+    """Round num_frames down so that (n - 1) % 4 == 0, with a minimum of 1."""
+    return max(1, (num_frames - 1) // 4 * 4 + 1)
+
+
+def resolution_to_size(resolution: str) -> tuple[int, int]:
+    """Map a resolution name to a (height, width) tuple."""
+    if resolution == "480p":
+        return 480, 832
+    if resolution == "720p":
+        return 768, 1280
+    raise ValueError(f"Unsupported resolution: {resolution}. Expected '480p' or '720p'.")
+
+
+def auto_calc_num_segments(
+    source_duration: float,
+    num_frames: int,
+    save_fps: int,
+    num_cond_frames: int,
+) -> int:
+    """Compute how many continuation segments are needed to cover the audio."""
+    frames_per_segment = num_frames - num_cond_frames
+    needed_frames = source_duration * save_fps
+    return max(1, math.ceil((needed_frames - num_frames) / frames_per_segment) + 1)
 
 NEGATIVE_PROMPT = (
     "Close-up, Bright tones, overexposed, static, blurred details, subtitles, style, works, "
@@ -204,14 +235,9 @@ class LongCatAvatarService:
             text_guidance_scale = 1.0
             audio_guidance_scale = 1.0
 
-        if resolution == "480p":
-            height, width = 480, 832
-        elif resolution == "720p":
-            height, width = 768, 1280
-        else:
-            raise ValueError(f"Unsupported resolution: {resolution}. Expected '480p' or '720p'.")
+        height, width = resolution_to_size(resolution)
 
-        num_frames = max(1, (num_frames - 1) // 4 * 4 + 1)
+        num_frames = normalize_num_frames(num_frames)
 
         # vocal separation (falls back to raw audio)
         vocal_path = work_dir / f"vocal_{generate_random_uid()}.wav"
@@ -223,9 +249,9 @@ class LongCatAvatarService:
         source_duration = len(speech_array) / sr
 
         if num_segments == 0:
-            frames_per_segment = num_frames - NUM_COND_FRAMES
-            needed_frames = source_duration * SAVE_FPS
-            num_segments = max(1, math.ceil((needed_frames - num_frames) / frames_per_segment) + 1)
+            num_segments = auto_calc_num_segments(
+                source_duration, num_frames, SAVE_FPS, NUM_COND_FRAMES
+            )
             print(f"Auto-calculated num_segments={num_segments} to cover {source_duration:.1f}s audio")
 
         generate_duration = num_frames / SAVE_FPS + (num_segments - 1) * (num_frames - NUM_COND_FRAMES) / SAVE_FPS
