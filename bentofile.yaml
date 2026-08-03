@@ -1,0 +1,17 @@
+service: "service.py:LongCatAvatarService"
+name: "longcat-avatar"
+version: "0.1.0"
+
+include:
+  - "service.py"
+  - "client.py"
+  - "avatar_common.py"
+  - "avatar_activities.py"
+  - "avatar_workflows.py"
+  - "avatar_worker.py"
+  - "start_job.py"
+  - "longcat_video/**/*.py"
+  - "assets/**/*.py"
+
+python:
+  requirements_txt: "./requirements.txt"

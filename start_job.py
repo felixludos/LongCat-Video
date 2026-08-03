@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import time
+
+from temporalio.client import Client
+
+from avatar_common import AvatarJob
+from avatar_workflows import AvatarVideoWorkflow
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Start an avatar-video job on Temporal. Inputs are MinIO object keys."
+    )
+    parser.add_argument("--audio-key", required=True, help="MinIO object key of the audio clip")
+    parser.add_argument("--image-key", required=True, help="MinIO object key of the avatar image")
+    parser.add_argument("--prompt", required=True, help="Text prompt describing the character/scene")
+    parser.add_argument("--bucket", default=None, help="MinIO bucket (defaults to $S3_BUCKET)")
+    parser.add_argument("--resolution", default="480p", choices=["480p", "720p"])
+    parser.add_argument("--num-frames", type=int, default=93)
+    parser.add_argument("--num-segments", type=int, default=0)
+    parser.add_argument("--num-inference-steps", type=int, default=8)
+    parser.add_argument("--text-guidance-scale", type=float, default=1.0)
+    parser.add_argument("--audio-guidance-scale", type=float, default=1.0)
+    parser.add_argument("--ref-img-index", type=int, default=10)
+    parser.add_argument("--mask-frame-range", type=int, default=3)
+    parser.add_argument("--crf", type=int, default=15)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--workflow-id", default=None)
+    parser.add_argument(
+        "--address", default=os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
+    )
+    parser.add_argument(
+        "--namespace", default=os.environ.get("TEMPORAL_NAMESPACE", "default")
+    )
+    parser.add_argument(
+        "--task-queue", default=os.environ.get("TEMPORAL_TASK_QUEUE", "avatar-jobs")
+    )
+    return parser
+
+
+async def main() -> None:
+    args = build_parser().parse_args()
+
+    job = AvatarJob(
+        audio_key=args.audio_key,
+        image_key=args.image_key,
+        prompt=args.prompt,
+        bucket=args.bucket,
+        resolution=args.resolution,
+        num_frames=args.num_frames,
+        num_segments=args.num_segments,
+        num_inference_steps=args.num_inference_steps,
+        text_guidance_scale=args.text_guidance_scale,
+        audio_guidance_scale=args.audio_guidance_scale,
+        ref_img_index=args.ref_img_index,
+        mask_frame_range=args.mask_frame_range,
+        crf=args.crf,
+        seed=args.seed,
+    )
+
+    workflow_id = args.workflow_id or f"avatar-{args.audio_key.replace('/', '_')}-{int(time.time())}"
+
+    client = await Client.connect(args.address, namespace=args.namespace)
+    print(
+        f"Starting AvatarVideoWorkflow id={workflow_id} on task queue {args.task_queue!r} "
+        f"audio={job.audio_key} image={job.image_key}"
+    )
+    result = await client.execute_workflow(
+        AvatarVideoWorkflow.run,
+        job,
+        id=workflow_id,
+        task_queue=args.task_queue,
+    )
+    print(f"Video URL: {result.video_url}")
+    print(f"Object   : s3://{result.bucket}/{result.key}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
