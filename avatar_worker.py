@@ -11,7 +11,9 @@ from avatar_workflows import AvatarVideoWorkflow
 
 
 async def main():
-    address = os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
+    address = os.environ.get("TEMPORAL_ADDRESS")
+    if not address:
+        raise SystemExit("TEMPORAL_ADDRESS is not set")
     namespace = os.environ.get("TEMPORAL_NAMESPACE", "default")
     task_queue = os.environ.get("TEMPORAL_TASK_QUEUE", "avatar-jobs")
 

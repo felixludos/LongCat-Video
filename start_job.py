@@ -13,6 +13,13 @@ from avatar_workflows import AvatarVideoWorkflow
 from resource_catalog import default_catalog
 
 
+def _required_env(name: str) -> str:
+    value = os.environ.get(name)
+    if not value:
+        raise SystemExit(f"Missing required env var: {name}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Start an avatar-video job on Temporal. Local inputs are uploaded to "
@@ -33,7 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--workflow-id", default=None)
     parser.add_argument(
-        "--address", default=os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
+        "--address", default=None, help="Temporal address (defaults to $TEMPORAL_ADDRESS)"
     )
     parser.add_argument(
         "--namespace", default=os.environ.get("TEMPORAL_NAMESPACE", "default")
@@ -75,7 +82,8 @@ async def main() -> None:
 
     workflow_id = args.workflow_id or f"avatar-{audio_key.replace('/', '_')}-{int(time.time())}"
 
-    client = await Client.connect(args.address, namespace=args.namespace)
+    address = args.address or _required_env("TEMPORAL_ADDRESS")
+    client = await Client.connect(address, namespace=args.namespace)
     print(
         f"Starting AvatarVideoWorkflow id={workflow_id} on task queue {args.task_queue!r} "
         f"audio={job.audio_key} image={job.image_key}"

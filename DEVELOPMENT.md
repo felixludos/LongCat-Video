@@ -12,12 +12,14 @@ You can go two ways:
 
 - **Quick path (recommended for first runs)** — start the BentoML service and call it
   directly with `client.py`. No Temporal, no MinIO.
-- **Full path** — run Temporal, point the worker at the external MinIO server, and submit
+- **Full path** — point the worker at the external Temporal and MinIO servers, and submit
   jobs through Temporal.
 
-> **MinIO is assumed to be already running** (e.g. `http://localhost:9000`). This repo does
-> not start it. All connection info is read from environment variables:
-> `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET`.
+> **Temporal and MinIO are assumed to be already running** (e.g. Temporal on
+> `<host>:7233`, MinIO on `http://<host>:9000`). This repo starts neither. All connection
+> info is read from environment variables:
+> `TEMPORAL_ADDRESS`, `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`,
+> `MINIO_BUCKET`.
 
 ---
 
@@ -25,8 +27,9 @@ You can go two ways:
 
 ```
                      ┌──────────────────────────────────────────────┐
-                     │                  Temporal                    │
-                     │   dev server  (localhost:7233, UI :8233)     │
+                     │              Temporal (external)             │
+                     │              address from env var            │
+                     │               TEMPORAL_ADDRESS               │
                      └──────▲──────────────────────▲───────────────┘
                             │ execute_workflow     │ poll task queue
               ┌─────────────┴─────────┐   ┌────────┴──────────────┐
@@ -40,10 +43,10 @@ You can go two ways:
                         downloads catalog assets, uploads MP4
                         ┌────────┴───────────┐   ┌──────────────────────┐
                         │ MinIO (external:   │   │ BentoML service      │
-                        │   9000) / resource │   │ (localhost:3000,     │
-                        │   catalog          │   │  POST /generate)     │
-                        └────────────────────┘   └──────────────────────┘
-                                                  loads weights & runs
+                        │   MINIO_ENDPOINT)  │   │ (localhost:3000,     │
+                        │   / resource       │   │  POST /generate)     │
+                        │   catalog          │   └──────────────────────┘
+                        └────────────────────┘   loads weights & runs
                                                   the avatar pipeline
 ```
 
@@ -71,9 +74,9 @@ Data flow for the full path:
   `requirements.txt` + `requirements_avatar.txt` cover the runtime deps, and
   `temporalio`/`boto3`/`bentoml` are already installed.
 - **A running MinIO server** with the bucket from `MINIO_BUCKET` already created.
-- **Docker** (for the full path — Temporal runs in a container).
-- **Temporal CLI** (optional but convenient — lets you run a bare-metal dev server and
-  inspect workflows). Install on Linux:
+- **A running Temporal server**; its address comes from `TEMPORAL_ADDRESS`.
+- **Temporal CLI** (optional but convenient — lets you inspect workflows from the terminal).
+  Install on Linux:
 
   ```bash
   curl -sSf "https://temporal.download/cli/archive/latest?platform=linux&arch=amd64" -o /tmp/temporal.tar.gz
@@ -175,60 +178,37 @@ the troubleshooting section if you hit problems on the full path later.
 
 ---
 
-## Full path — Temporal + MinIO + worker
+## Full path — external Temporal + MinIO + worker
 
-### 3. Start Temporal (Docker)
+### 3. Point at the external servers
 
-The repo includes `docker-compose.dev.yml` with a lightweight Temporal dev server:
-
-```bash
-docker compose -f docker-compose.dev.yml up -d
-```
-
-This starts **Temporal** on `localhost:7233` (gRPC) with the Web UI on
-`http://localhost:8233`. MinIO is **not** part of this compose file — it is expected to
-already be running externally.
-
-Alternative — Temporal via the CLI binary instead of Docker:
+Temporal and MinIO are **not** launched from this repo. Point the worker and job starter
+at the already-running servers with environment variables:
 
 ```bash
-temporal server start-dev --db-filename /tmp/temporal.db   # UI: http://localhost:8233
-```
+export TEMPORAL_ADDRESS="<temporal-host>:7233"   # required
 
-> **No `docker compose` plugin?** Run Temporal with plain `docker run`:
->
-> ```bash
-> docker run -d --name longcat-temporal -p 7233:7233 -p 8233:8233 \
->   temporalio/temporal:latest server start-dev --ip 0.0.0.0 --ui-ip 0.0.0.0
-> ```
-
-### 4. Export the MinIO / catalog connection
-
-All MinIO connection info comes from environment variables. Point them at the already
-running MinIO server and make sure the bucket exists:
-
-```bash
-export MINIO_ENDPOINT="http://localhost:9000"
+export MINIO_ENDPOINT="http://<minio-host>:9000"
 export MINIO_ACCESS_KEY="<access key>"
 export MINIO_SECRET_KEY="<secret key>"
-export MINIO_BUCKET="avatar-bucket"
+export MINIO_BUCKET="avatar-bucket"              # must already exist
 ```
 
 The resource catalog stores assets by content hash, so there is nothing to upload by hand —
 `start_job.py` uploads inputs automatically.
 
-### 5. Start the Temporal worker
+### 4. Start the Temporal worker
 
 The worker needs to know where Temporal, MinIO, and the BentoML service live:
 
 ```bash
 source .venv/bin/activate
 
-export TEMPORAL_ADDRESS="localhost:7233"
+export TEMPORAL_ADDRESS="<temporal-host>:7233"   # required
 export TEMPORAL_NAMESPACE="default"
 export TEMPORAL_TASK_QUEUE="avatar-jobs"
 
-export MINIO_ENDPOINT="http://localhost:9000"
+export MINIO_ENDPOINT="http://<minio-host>:9000"
 export MINIO_ACCESS_KEY="<access key>"
 export MINIO_SECRET_KEY="<secret key>"
 export MINIO_BUCKET="avatar-bucket"
@@ -242,12 +222,12 @@ python avatar_worker.py
 You should see:
 
 ```
-Avatar Temporal worker listening on task queue 'avatar-jobs' (address=localhost:7233, namespace=default)
+Avatar Temporal worker listening on task queue 'avatar-jobs' (address=<temporal-host>:7233, namespace=default)
 ```
 
 Keep this terminal running.
 
-### 6. Submit a job
+### 5. Submit a job
 
 From a third terminal:
 
@@ -276,7 +256,7 @@ Video URL: http://localhost:9000/avatar-bucket/avatar_videos/<workflow_id>/<ts>_
 Object   : avatar_videos/<workflow_id>/<ts>_<run>.mp4
 ```
 
-### 7. Verify the result
+### 6. Verify the result
 
 - Download the MP4 from MinIO:
   ```bash
@@ -284,7 +264,7 @@ Object   : avatar_videos/<workflow_id>/<ts>_<run>.mp4
   mc cp "local/$MINIO_BUCKET/avatar_videos/<workflow_id>/<name>.mp4" ./result.mp4
   ```
   or open the `video_url` in a browser (MinIO serves objects via GET).
-- Inspect the workflow in the Temporal UI: `http://localhost:8233` → search the workflow
+- Inspect the workflow in the Temporal UI for your server → search the workflow
   ID (printed by `start_job.py`). You can see each activity and its retries/errors.
 - Browse the catalog in the MinIO console: bucket `<MINIO_BUCKET>` →
   `resource_catalog/` (hash-sharded inputs) and `avatar_videos/` (outputs).
@@ -350,8 +330,9 @@ intentionally dependency-light and needs **no GPU, weights, or a running MinIO**
 
 - Confirm the task queue name matches: worker default `avatar-jobs`, `start_job.py`
   default `avatar-jobs` (override with `TEMPORAL_TASK_QUEUE`).
-- Confirm the worker's `TEMPORAL_ADDRESS` matches the running dev server.
-- In the Temporal UI (`:8233`) the workflow should exist; if it is stuck in `Running`
+- Confirm `TEMPORAL_ADDRESS` is set and matches the running server — the worker and
+  `start_job.py` exit with an error if it is missing.
+- In the Temporal UI the workflow should exist; if it is stuck in `Running`
   with no worker, that is the symptom of a queue mismatch.
 
 ### The activity fails with a MinIO / catalog error
@@ -388,8 +369,8 @@ root cause.
 | --- | --- | --- |
 | BentoML avatar service | `service.py:LongCatAvatarService` | `3000` |
 | Temporal worker | `avatar_worker.py` | (polling) |
-| Job starter | `start_job.py` | (gRPC `7233`) |
+| Job starter | `start_job.py` | (gRPC via `TEMPORAL_ADDRESS`) |
 | Resource catalog | `resource_catalog/` | (MinIO, external) |
-| Temporal dev server | `temporal server start-dev` / `docker-compose.dev.yml` | `7233` (UI `8233`) |
+| Temporal | external, not launched from this repo; set `TEMPORAL_ADDRESS` | (gRPC) |
 | MinIO | external, not launched from this repo | `9000` (console `9001`) |
 | Unit tests | `tests/` | — |
