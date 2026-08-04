@@ -4,21 +4,23 @@ import argparse
 import asyncio
 import os
 import time
+from pathlib import Path
 
 from temporalio.client import Client
 
 from avatar_common import AvatarJob
 from avatar_workflows import AvatarVideoWorkflow
+from resource_catalog import default_catalog
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Start an avatar-video job on Temporal. Inputs are MinIO object keys."
+        description="Start an avatar-video job on Temporal. Local inputs are uploaded to "
+        "the resource catalog (MinIO) by content hash."
     )
-    parser.add_argument("--audio-key", required=True, help="MinIO object key of the audio clip")
-    parser.add_argument("--image-key", required=True, help="MinIO object key of the avatar image")
+    parser.add_argument("--audio", required=True, type=Path, help="Path to the audio clip")
+    parser.add_argument("--image", required=True, type=Path, help="Path to the avatar image")
     parser.add_argument("--prompt", required=True, help="Text prompt describing the character/scene")
-    parser.add_argument("--bucket", default=None, help="MinIO bucket (defaults to $S3_BUCKET)")
     parser.add_argument("--resolution", default="480p", choices=["480p", "720p"])
     parser.add_argument("--num-frames", type=int, default=93)
     parser.add_argument("--num-segments", type=int, default=0)
@@ -45,11 +47,20 @@ def build_parser() -> argparse.ArgumentParser:
 async def main() -> None:
     args = build_parser().parse_args()
 
+    for path in (args.audio, args.image):
+        if not path.is_file():
+            raise SystemExit(f"Input file not found: {path}")
+
+    catalog = default_catalog()
+    audio_key = catalog.store_file(args.audio)
+    image_key = catalog.store_file(args.image)
+    print(f"Stored audio in catalog: {catalog.bucket}/{audio_key}")
+    print(f"Stored image in catalog: {catalog.bucket}/{image_key}")
+
     job = AvatarJob(
-        audio_key=args.audio_key,
-        image_key=args.image_key,
+        audio_key=audio_key,
+        image_key=image_key,
         prompt=args.prompt,
-        bucket=args.bucket,
         resolution=args.resolution,
         num_frames=args.num_frames,
         num_segments=args.num_segments,
@@ -62,7 +73,7 @@ async def main() -> None:
         seed=args.seed,
     )
 
-    workflow_id = args.workflow_id or f"avatar-{args.audio_key.replace('/', '_')}-{int(time.time())}"
+    workflow_id = args.workflow_id or f"avatar-{audio_key.replace('/', '_')}-{int(time.time())}"
 
     client = await Client.connect(args.address, namespace=args.namespace)
     print(
@@ -76,7 +87,7 @@ async def main() -> None:
         task_queue=args.task_queue,
     )
     print(f"Video URL: {result.video_url}")
-    print(f"Object   : s3://{result.bucket}/{result.key}")
+    print(f"Object   : {result.key}")
 
 
 if __name__ == "__main__":

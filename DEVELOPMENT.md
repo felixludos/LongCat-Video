@@ -4,15 +4,20 @@ This guide explains how to run the LongCat-Video **avatar** serving stack locall
 
 1. The **BentoML HTTP service** (`service.py`) that loads the model and generates videos.
 2. The **Temporal worker** (`avatar_worker.py`) that orchestrates jobs end-to-end.
-3. The **MinIO (S3-compatible) object store** that the worker uses to stage inputs/outputs.
+3. The **resource catalog** (`resource_catalog/`) — a content-addressed asset store backed
+   by the (already-running) MinIO server. Assets are stored by their SHA-256 hash.
 4. The **job starter** (`start_job.py`) that submits a workflow to Temporal.
 
 You can go two ways:
 
 - **Quick path (recommended for first runs)** — start the BentoML service and call it
   directly with `client.py`. No Temporal, no MinIO.
-- **Full path** — run Temporal + MinIO, upload inputs to MinIO, start the worker, and
-  submit jobs through Temporal.
+- **Full path** — run Temporal, point the worker at the external MinIO server, and submit
+  jobs through Temporal.
+
+> **MinIO is assumed to be already running** (e.g. `http://localhost:9000`). This repo does
+> not start it. All connection info is read from environment variables:
+> `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET`.
 
 ---
 
@@ -26,31 +31,32 @@ You can go two ways:
                             │ execute_workflow     │ poll task queue
               ┌─────────────┴─────────┐   ┌────────┴──────────────┐
               │   start_job.py        │   │   avatar_worker.py    │
-              │   (submits job)       │   │  ┌──────────────────┐ │
-              └───────────────────────┘   │  │ AvatarVideoWorkflow│ │
-                                          │  │   generate_avatar_│ │
-                                          │  │   video (activity)│ │
+              │   (uploads inputs to  │   │  ┌──────────────────┐ │
+              │    catalog, submits   │   │  │ AvatarVideoWorkflow│ │
+              │    job)               │   │  │   generate_avatar_│ │
+              └───────────────────────┘   │  │   video (activity)│ │
                                           │  └────────┬─────────┘ │
                                           └───────────┼───────────┘
-                                        downloads inputs, │ uploads MP4
-                                        uploads output    │
-                                        ┌────────┴───────────┐   ┌──────────────────────┐
-                                        │ MinIO (localhost:  │   │ BentoML service      │
-                                        │   9000, console    │   │ (localhost:3000,     │
-                                        │   :9001)           │   │  POST /generate)     │
-                                        └────────────────────┘   └──────────────────────┘
-                                                                  loads weights & runs
-                                                                  the avatar pipeline
+                        downloads catalog assets, uploads MP4
+                        ┌────────┴───────────┐   ┌──────────────────────┐
+                        │ MinIO (external:   │   │ BentoML service      │
+                        │   9000) / resource │   │ (localhost:3000,     │
+                        │   catalog          │   │  POST /generate)     │
+                        └────────────────────┘   └──────────────────────┘
+                                                  loads weights & runs
+                                                  the avatar pipeline
 ```
 
 Data flow for the full path:
 
-1. `start_job.py` creates an `AvatarVideoWorkflow` on Temporal with MinIO object keys.
-2. The worker picks it up and the `generate_avatar_video` activity runs.
-3. The activity downloads the audio + image from MinIO.
-4. It POSTs them to the BentoML service `POST /generate` as a multipart upload.
-5. The service runs the avatar pipeline and returns an MP4.
-6. The activity uploads the MP4 back to MinIO and returns its URL.
+1. `start_job.py` uploads the local audio + image files to the resource catalog, where they
+   are stored under object keys derived from their SHA-256 hash (deduplicated on re-upload).
+2. It creates an `AvatarVideoWorkflow` on Temporal with the resulting catalog keys.
+3. The worker picks it up and the `generate_avatar_video` activity runs.
+4. The activity downloads the audio + image from the catalog.
+5. It POSTs them to the BentoML service `POST /generate` as a multipart upload.
+6. The service runs the avatar pipeline and returns an MP4.
+7. The activity uploads the MP4 back to MinIO under `avatar_videos/` and returns its URL.
 
 ---
 
@@ -64,7 +70,8 @@ Data flow for the full path:
 - **Python 3.10 venv** with all requirements installed. This repo uses `.venv`.
   `requirements.txt` + `requirements_avatar.txt` cover the runtime deps, and
   `temporalio`/`boto3`/`bentoml` are already installed.
-- **Docker** (for the full path — Temporal and MinIO run in containers).
+- **A running MinIO server** with the bucket from `MINIO_BUCKET` already created.
+- **Docker** (for the full path — Temporal runs in a container).
 - **Temporal CLI** (optional but convenient — lets you run a bare-metal dev server and
   inspect workflows). Install on Linux:
 
@@ -170,20 +177,17 @@ the troubleshooting section if you hit problems on the full path later.
 
 ## Full path — Temporal + MinIO + worker
 
-### 3. Start Temporal and MinIO (Docker)
+### 3. Start Temporal (Docker)
 
-The repo includes `docker-compose.dev.yml` with a lightweight Temporal dev server and a
-MinIO server:
+The repo includes `docker-compose.dev.yml` with a lightweight Temporal dev server:
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d
 ```
 
-This starts:
-
-- **Temporal** on `localhost:7233` (gRPC) with the Web UI on `http://localhost:8233`.
-- **MinIO** API on `http://localhost:9000` and the console on `http://localhost:9001`
-  (login `minioadmin` / `minioadmin`).
+This starts **Temporal** on `localhost:7233` (gRPC) with the Web UI on
+`http://localhost:8233`. MinIO is **not** part of this compose file — it is expected to
+already be running externally.
 
 Alternative — Temporal via the CLI binary instead of Docker:
 
@@ -191,51 +195,27 @@ Alternative — Temporal via the CLI binary instead of Docker:
 temporal server start-dev --db-filename /tmp/temporal.db   # UI: http://localhost:8233
 ```
 
-> **No `docker compose` plugin?** Run the two containers with plain `docker run`:
+> **No `docker compose` plugin?** Run Temporal with plain `docker run`:
 >
 > ```bash
 > docker run -d --name longcat-temporal -p 7233:7233 -p 8233:8233 \
 >   temporalio/temporal:latest server start-dev --ip 0.0.0.0 --ui-ip 0.0.0.0
->
-> docker run -d --name longcat-minio -p 9000:9000 -p 9001:9001 \
->   -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
->   minio/minio:latest server /data --console-address ":9001"
 > ```
 
-### 4. Create a bucket and upload the sample inputs
+### 4. Export the MinIO / catalog connection
+
+All MinIO connection info comes from environment variables. Point them at the already
+running MinIO server and make sure the bucket exists:
 
 ```bash
-source .venv/bin/activate
+export MINIO_ENDPOINT="http://localhost:9000"
+export MINIO_ACCESS_KEY="<access key>"
+export MINIO_SECRET_KEY="<secret key>"
+export MINIO_BUCKET="avatar-bucket"
 ```
 
-```python
-# upload_assets.py
-import boto3
-
-s3 = boto3.client(
-    "s3",
-    endpoint_url="http://localhost:9000",
-    aws_access_key_id="minioadmin",
-    aws_secret_access_key="minioadmin",
-    region_name="us-east-1",
-)
-
-bucket = "avatar-bucket"
-s3.create_bucket(Bucket=bucket)
-
-s3.upload_file("assets/avatar/single/man.mp3", bucket, "man.mp3")
-s3.upload_file("assets/avatar/single/man.png", bucket, "man.png")
-print("uploaded")
-```
-
-or, with the `mc` client:
-
-```bash
-mc alias set local http://localhost:9000 minioadmin minioadmin
-mc mb local/avatar-bucket
-mc cp assets/avatar/single/man.mp3 local/avatar-bucket/
-mc cp assets/avatar/single/man.png local/avatar-bucket/
-```
+The resource catalog stores assets by content hash, so there is nothing to upload by hand —
+`start_job.py` uploads inputs automatically.
 
 ### 5. Start the Temporal worker
 
@@ -248,11 +228,10 @@ export TEMPORAL_ADDRESS="localhost:7233"
 export TEMPORAL_NAMESPACE="default"
 export TEMPORAL_TASK_QUEUE="avatar-jobs"
 
-export S3_ENDPOINT_URL="http://localhost:9000"
-export S3_ACCESS_KEY_ID="minioadmin"
-export S3_SECRET_ACCESS_KEY="minioadmin"
-export S3_REGION="us-east-1"
-export S3_BUCKET="avatar-bucket"
+export MINIO_ENDPOINT="http://localhost:9000"
+export MINIO_ACCESS_KEY="<access key>"
+export MINIO_SECRET_KEY="<secret key>"
+export MINIO_BUCKET="avatar-bucket"
 export AVATAR_OUTPUT_KEY_PREFIX="avatar_videos"
 
 export BENTOML_URL="http://localhost:3000"
@@ -276,15 +255,16 @@ From a third terminal:
 source .venv/bin/activate
 
 python start_job.py \
-  --audio-key man.mp3 \
-  --image-key man.png \
-  --prompt "A western man stands on stage under dramatic lighting, holding a microphone close to their mouth. Wearing a vibrant red jacket with gold embroidery, the singer is speaking while smoke swirls around them, creating a dynamic and atmospheric scene." \
-  --bucket avatar-bucket
+  --audio assets/avatar/single/man.mp3 \
+  --image assets/avatar/single/man.png \
+  --prompt "A western man stands on stage under dramatic lighting, holding a microphone close to their mouth. Wearing a vibrant red jacket with gold embroidery, the singer is speaking while smoke swirls around them, creating a dynamic and atmospheric scene."
 ```
 
-If the BentoML service is still running, the worker will:
+`start_job.py` uploads the local files to the resource catalog and prints the hash-derived
+object keys, then submits the workflow. If the BentoML service is still running, the worker
+will:
 
-1. print `Downloading s3://avatar-bucket/man.mp3 ...`
+1. print `Downloading catalog assets resource_catalog/ab/<hash> ...`
 2. print `Submitting avatar job to http://localhost:3000/generate`
 3. wait (this is the slow part — GPU generation)
 4. print `Avatar video ready: http://localhost:9000/avatar-bucket/avatar_videos/...`
@@ -293,20 +273,40 @@ and `start_job.py` will exit with:
 
 ```
 Video URL: http://localhost:9000/avatar-bucket/avatar_videos/<workflow_id>/<ts>_<run>.mp4
-Object   : s3://avatar-bucket/avatar_videos/...
+Object   : avatar_videos/<workflow_id>/<ts>_<run>.mp4
 ```
 
 ### 7. Verify the result
 
 - Download the MP4 from MinIO:
   ```bash
-  mc cp "local/avatar-bucket/avatar_videos/<workflow_id>/<name>.mp4" ./result.mp4
+  mc alias set local "$MINIO_ENDPOINT" "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY"
+  mc cp "local/$MINIO_BUCKET/avatar_videos/<workflow_id>/<name>.mp4" ./result.mp4
   ```
   or open the `video_url` in a browser (MinIO serves objects via GET).
 - Inspect the workflow in the Temporal UI: `http://localhost:8233` → search the workflow
   ID (printed by `start_job.py`). You can see each activity and its retries/errors.
-- Check MinIO console `http://localhost:9001` → bucket `avatar-bucket` →
-  `avatar_videos/`.
+- Browse the catalog in the MinIO console: bucket `<MINIO_BUCKET>` →
+  `resource_catalog/` (hash-sharded inputs) and `avatar_videos/` (outputs).
+
+---
+
+## The resource catalog
+
+`resource_catalog/` is a small content-addressed store backed by MinIO:
+
+- Assets are stored under **sharded hash keys** — `resource_catalog/<ab>/<sha256>` — so
+  identical content is uploaded once and shared across jobs.
+- Configuration is read **only** from `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`,
+  `MINIO_SECRET_KEY`, and `MINIO_BUCKET`.
+- Key functions (`resource_catalog/catalog.py`):
+  - `default_catalog()` / `Catalog` — the configured client and bucket.
+  - `store_file(path)` / `store_bytes(data)` — upload content, deduplicated, and return the
+    hash-derived key.
+  - `download(key, dest)` / `get(key)` / `exists(key)` / `url(key)` / `metadata(key)`.
+  - `put_file(key, path)` — upload under an arbitrary key (used for the `avatar_videos/`
+    output layout).
+  - `object_key(digest)` / `digest_from_key(key)` / `sha256_of(data)` — pure helpers.
 
 ---
 
@@ -317,13 +317,15 @@ source .venv/bin/activate
 python -m pytest tests/ -v
 ```
 
-The suite (`tests/test_bentoml_service.py`) is intentionally dependency-light and needs
-**no GPU or weights**. It covers:
+The suite (`tests/test_bentoml_service.py`, `tests/test_resource_catalog.py`) is
+intentionally dependency-light and needs **no GPU, weights, or a running MinIO**. It covers:
 
 - The BentoML service definition (name, registered `generate` API, input schema, MP4 output).
 - The pure helper functions extracted from `service.py` (`resolve_model_meta`,
   `normalize_num_frames`, `resolution_to_size`, `auto_calc_num_segments`).
 - `client.py` CLI defaults and the `AvatarJob` dataclass defaults.
+- The resource catalog: SHA-256 helpers, sharded key derivation, env-var parsing, and
+  store-by-hash deduplication (against a mocked client).
 
 ---
 
@@ -352,13 +354,15 @@ The suite (`tests/test_bentoml_service.py`) is intentionally dependency-light an
 - In the Temporal UI (`:8233`) the workflow should exist; if it is stuck in `Running`
   with no worker, that is the symptom of a queue mismatch.
 
-### The activity fails with an S3 error
+### The activity fails with a MinIO / catalog error
 
-- Verify `S3_ENDPOINT_URL`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION` are
+- Verify `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET` are
   exported in the worker's shell.
-- Verify the bucket exists and the object keys are correct (the `--audio-key` /
-  `--image-key` are **relative to the bucket**, not filesystem paths).
-- MinIO creds default to `minioadmin`/`minioadmin` from `docker-compose.dev.yml`.
+- Verify the MinIO server is reachable and the bucket exists.
+- `start_job.py` uploads inputs to the catalog before submitting; if it fails, check the
+  same env vars are set in its shell too.
+- Missing env vars raise `ValueError: Missing required env var(s): ...` from
+  `resource_catalog.parse_config`.
 
 ### `uv` is used in this project — why do you say not to `uv sync`?
 
@@ -385,6 +389,7 @@ root cause.
 | BentoML avatar service | `service.py:LongCatAvatarService` | `3000` |
 | Temporal worker | `avatar_worker.py` | (polling) |
 | Job starter | `start_job.py` | (gRPC `7233`) |
+| Resource catalog | `resource_catalog/` | (MinIO, external) |
 | Temporal dev server | `temporal server start-dev` / `docker-compose.dev.yml` | `7233` (UI `8233`) |
-| MinIO | `docker-compose.dev.yml` | `9000` (console `9001`) |
-| Unit tests | `tests/test_bentoml_service.py` | — |
+| MinIO | external, not launched from this repo | `9000` (console `9001`) |
+| Unit tests | `tests/` | — |

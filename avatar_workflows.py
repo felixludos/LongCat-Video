@@ -11,7 +11,7 @@ with workflow.unsafe.imports_passed_through():
 
 @workflow.defn(name="AvatarVideoWorkflow")
 class AvatarVideoWorkflow:
-    """Generates an avatar video from a MinIO audio clip and avatar image."""
+    """Generates an avatar video from catalog assets (audio clip and avatar image)."""
 
     @workflow.run
     async def run(self, job: AvatarJob) -> AvatarJobResult:

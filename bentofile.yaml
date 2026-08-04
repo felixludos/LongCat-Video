@@ -10,6 +10,7 @@ include:
   - "avatar_workflows.py"
   - "avatar_worker.py"
   - "start_job.py"
+  - "resource_catalog/**/*.py"
   - "longcat_video/**/*.py"
   - "assets/**/*.py"
 

@@ -1,22 +1,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 
 @dataclass
 class AvatarJob:
     """A single avatar-video generation job.
 
-    Inputs are MinIO object keys (S3-compatible). The Temporal worker downloads
-    them, submits them to the BentoML avatar service and uploads the resulting
-    video back to MinIO.
+    Inputs are resource catalog object keys (content-addressed assets stored in
+    MinIO by their SHA-256 hash). The Temporal worker downloads them, submits
+    them to the BentoML avatar service and uploads the resulting video back to
+    MinIO.
     """
 
     audio_key: str
     image_key: str
     prompt: str
-    bucket: Optional[str] = None
     resolution: str = "480p"
     num_frames: int = 93
     num_segments: int = 0
@@ -33,11 +32,11 @@ class AvatarJob:
 class AvatarJobResult:
     """Result of an avatar-video job.
 
-    The generated MP4 is stored in MinIO and reachable at ``video_url``.
+    The generated MP4 is stored in MinIO under ``key`` and reachable at
+    ``video_url``.
     """
 
     video_url: str
-    bucket: str
     key: str
     frames: int = 0
     duration_seconds: float = 0.0

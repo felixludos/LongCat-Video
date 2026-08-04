@@ -173,7 +173,6 @@ def test_avatar_job_defaults():
     from avatar_common import AvatarJob
 
     job = AvatarJob(audio_key="a.wav", image_key="i.png", prompt="hi")
-    assert job.bucket is None
     assert job.resolution == "480p"
     assert job.num_frames == 93
     assert job.num_segments == 0
