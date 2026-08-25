@@ -12,3 +12,4 @@ torchrun --nproc_per_node=1 run_demo_avatar_single_audio_to_video.py \
 #   --num_frames 93
 
 
+# torchrun run_demo_image_to_video.py --checkpoint_dir=./weights/LongCat-Video --enable_compile
