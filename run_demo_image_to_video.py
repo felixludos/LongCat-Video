@@ -25,11 +25,18 @@ def torch_gc():
     torch.cuda.ipc_collect()
 
 
-def generate(args):
+def generate(args): # python -m torch.distributed.run run_demo_image_to_video.py --checkpoint_dir=./weights/LongCat-Video --debug --use_int8
     # case setup
     image_path = "assets/girl.png"
-    image = load_image(image_path)
     prompt = "A woman sits at a wooden table by the window in a cozy café. She reaches out with her right hand, picks up the white coffee cup from the saucer, and gently brings it to her lips to take a sip. After drinking, she places the cup back on the table and looks out the window, enjoying the peaceful atmosphere."
+
+    image_path = "cloud_data/pumo/oven.png"
+    prompt = "A delicious pizza is being placed into a professional pizza oven using a long-handled pizza peel to join the other pizzas already cooking inside. The oven's interior is glowing with heat, and the pizza's crust is starting to crisp up as it bakes to perfection."
+
+    image_path = 'cloud_data/pumo/serve.png'
+    prompt = 'A professional caterer is carefully arranging a beautifully plated dish on a table, adding the final touches to the presentation. She prepares to serve the dish to a guest, who is waiting eagerly to enjoy the delicious meal. There are several other dishes on the table, showcasing the caterer\'s culinary skills and attention to detail.'
+
+    image = load_image(image_path)
     negative_prompt = "Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards"
     spatial_refine_only = False
 
@@ -186,6 +193,7 @@ def generate(args):
                 image=image,
                 prompt=prompt,
                 stage1_video=video_frames,
+                num_cond_frames=1,
                 num_inference_steps=steps,
                 generator=generator,
                 spatial_refine_only=spatial_refine_only,
@@ -193,7 +201,7 @@ def generate(args):
 
         stitched_frames = []
         cur_condition_video = None
-        cur_num_cond_frames = 0
+        cur_num_cond_frames = 1
         start_id = 0
         stride = max(1, segment_frames - overlap)
 
@@ -202,16 +210,26 @@ def generate(args):
             if len(chunk) < 2:
                 break
 
-            chunk_refine = pipe.generate_refine(
-                image=image,
-                video=cur_condition_video,
-                prompt=prompt,
-                stage1_video=chunk,
-                num_cond_frames=cur_num_cond_frames,
-                num_inference_steps=steps,
-                generator=generator,
-                spatial_refine_only=spatial_refine_only,
-            )[0]
+            if cur_condition_video is None:
+                chunk_refine = pipe.generate_refine(
+                    image=image,
+                    prompt=prompt,
+                    stage1_video=chunk,
+                    num_cond_frames=cur_num_cond_frames,
+                    num_inference_steps=steps,
+                    generator=generator,
+                    spatial_refine_only=spatial_refine_only,
+                )[0]
+            else:
+                chunk_refine = pipe.generate_refine(
+                    video=cur_condition_video,
+                    prompt=prompt,
+                    stage1_video=chunk,
+                    num_cond_frames=cur_num_cond_frames,
+                    num_inference_steps=steps,
+                    generator=generator,
+                    spatial_refine_only=spatial_refine_only,
+                )[0]
 
             chunk_refine = [(chunk_refine[i] * 255).astype(np.uint8) for i in range(chunk_refine.shape[0])]
             chunk_refine = [PIL.Image.fromarray(img) for img in chunk_refine]
