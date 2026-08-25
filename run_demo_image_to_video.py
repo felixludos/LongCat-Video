@@ -38,6 +38,29 @@ def generate(args):
     context_parallel_size = args.context_parallel_size
     enable_compile = args.enable_compile
     use_int8 = args.use_int8
+    debug_mode = args.debug
+
+    # Default profile keeps original behavior; debug profile is minimal for fast iteration.
+    i2v_steps = 50
+    i2v_distill_steps = 16
+    i2v_frames = 93
+    refine_steps = 50
+    refine_segment_frames = None
+    refine_overlap = 0
+
+    if use_int8:
+        spatial_refine_only = True
+        refine_steps = 5
+        refine_segment_frames = 25
+        refine_overlap = 4
+
+    if debug_mode:
+        i2v_steps = 2
+        i2v_distill_steps = 2
+        i2v_frames = 33
+        refine_steps = 1
+        refine_segment_frames = 13
+        refine_overlap = 2
 
     # prepare distributed environment
     rank = int(os.environ['RANK'])
@@ -91,8 +114,8 @@ def generate(args):
         prompt=prompt,
         negative_prompt=negative_prompt,
         resolution='480p', # 480p / 720p
-        num_frames=93,
-        num_inference_steps=50,
+        num_frames=i2v_frames,
+        num_inference_steps=i2v_steps,
         guidance_scale=4.0,
         generator=generator
     )[0]
@@ -119,8 +142,8 @@ def generate(args):
         image=image,
         prompt=prompt,
         resolution='480p', # 480p / 720p
-        num_frames=93,
-        num_inference_steps=16,
+        num_frames=i2v_frames,
+        num_inference_steps=i2v_distill_steps,
         use_distill=True,
         guidance_scale=1.0,
         generator=generator,
@@ -157,15 +180,78 @@ def generate(args):
     del output_distill 
     torch_gc()
 
-    output_refine = pipe.generate_refine(
-        image=image,
-        prompt=prompt,
-        stage1_video=stage1_video,
-        num_cond_frames=1,
-        num_inference_steps=50,
-        generator=generator,
-        spatial_refine_only=spatial_refine_only
-    )[0]
+    def run_refine(video_frames, steps, segment_frames=None, overlap=0):
+        if not segment_frames or len(video_frames) <= segment_frames:
+            return pipe.generate_refine(
+                image=image,
+                prompt=prompt,
+                stage1_video=video_frames,
+                num_inference_steps=steps,
+                generator=generator,
+                spatial_refine_only=spatial_refine_only,
+            )[0]
+
+        stitched_frames = []
+        cur_condition_video = None
+        cur_num_cond_frames = 0
+        start_id = 0
+        stride = max(1, segment_frames - overlap)
+
+        while start_id < len(video_frames):
+            chunk = video_frames[start_id:start_id + segment_frames]
+            if len(chunk) < 2:
+                break
+
+            chunk_refine = pipe.generate_refine(
+                image=image,
+                video=cur_condition_video,
+                prompt=prompt,
+                stage1_video=chunk,
+                num_cond_frames=cur_num_cond_frames,
+                num_inference_steps=steps,
+                generator=generator,
+                spatial_refine_only=spatial_refine_only,
+            )[0]
+
+            chunk_refine = [(chunk_refine[i] * 255).astype(np.uint8) for i in range(chunk_refine.shape[0])]
+            chunk_refine = [PIL.Image.fromarray(img) for img in chunk_refine]
+
+            stitched_frames.extend(chunk_refine[cur_num_cond_frames:])
+            cur_condition_video = chunk_refine
+            cur_num_cond_frames = overlap if spatial_refine_only else overlap * 2
+            start_id += stride
+
+            torch_gc()
+
+        output_refine_np = np.array(stitched_frames)
+        return output_refine_np.astype(np.float32) / 255.0
+
+    refine_profiles = [(refine_steps, refine_segment_frames, refine_overlap)]
+    if use_int8:
+        refine_profiles.extend([
+            (2 if not debug_mode else 1, 17 if not debug_mode else 9, 2),
+            (1, 9 if not debug_mode else 7, 1),
+        ])
+
+    output_refine = None
+    last_err = None
+    for idx, (steps, seg_frames, overlap) in enumerate(refine_profiles):
+        try:
+            if idx > 0 and local_rank == 0:
+                print(f"[WARN] Retrying refinement with lower-memory profile: steps={steps}, segment_frames={seg_frames}, overlap={overlap}")
+            output_refine = run_refine(stage1_video, steps, seg_frames, overlap)
+            break
+        except RuntimeError as err:
+            is_oom = isinstance(err, torch.OutOfMemoryError) or "out of memory" in str(err).lower()
+            if not is_oom:
+                raise
+            last_err = err
+            if getattr(pipe, "_cpu_offload", False):
+                pipe._offload_to_cpu('dit')
+            torch_gc()
+
+    if output_refine is None and last_err is not None:
+        raise last_err
 
     pipe.dit.disable_all_loras()
     pipe.dit.disable_bsa()
@@ -204,6 +290,11 @@ def _parse_args():
         '--use_int8',
         action='store_true',
         help='Use INT8 quantized non-avatar DiT from checkpoint_dir/dit_int8.',
+    )
+    parser.add_argument(
+        '--debug',
+        action='store_true',
+        help='Use a minimal fast profile for quick debugging (low steps/frames).',
     )
 
     args = parser.parse_args()
