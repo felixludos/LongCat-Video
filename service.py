@@ -39,6 +39,7 @@ DEFAULT_CHECKPOINT_DIR = REPO_DIR / "weights" / "LongCat-Video-Avatar-1.5"
 MODEL_TYPE = os.environ.get("AVATAR_MODEL_TYPE", "avatar-v1.5")
 USE_INT8 = os.environ.get("AVATAR_USE_INT8", "1") == "1"
 USE_DISTILL = os.environ.get("AVATAR_USE_DISTILL", "1") == "1"
+REQUEST_TIMEOUT_SECONDS = int(os.environ.get("AVATAR_REQUEST_TIMEOUT_SECONDS", "7200"))
 
 NUM_COND_FRAMES = 13
 
@@ -119,7 +120,7 @@ def _ensure_distributed():
 @bentoml.service(
     workers=1,
     resources={"gpu": 1, "memory": "48Gi"},
-    traffic={"timeout": 1800},
+    traffic={"timeout": REQUEST_TIMEOUT_SECONDS},
 )
 class LongCatAvatarService:
 

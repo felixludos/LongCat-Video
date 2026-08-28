@@ -1,0 +1,39 @@
+[Unit]
+Description=LongCat Avatar BentoML inference server
+Documentation=file:///home/web/ai/LongCat-Video/DEVELOPMENT.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=web
+Group=web
+WorkingDirectory=/home/web/ai/LongCat-Video
+Environment=ENV_FILE=/etc/longcat-avatar-bentoml.env
+EnvironmentFile=-/etc/longcat-avatar-bentoml.env
+
+ExecStart=/home/web/ai/LongCat-Video/deploy/start-bentoml-avatar.sh
+
+# Model load on cold start can take several minutes.
+TimeoutStartSec=900
+
+# Let in-flight /generate requests finish on stop or restart.
+# systemd only enforces this on stop/restart, not during normal request handling.
+TimeoutStopSec=7200
+KillMode=mixed
+KillSignal=SIGTERM
+
+# Restart only on crash. A long-running generation keeps the same process alive.
+Restart=on-failure
+RestartSec=15
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=longcat-avatar-bentoml
+
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
