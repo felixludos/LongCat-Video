@@ -39,6 +39,7 @@ DEFAULT_CHECKPOINT_DIR = REPO_DIR / "weights" / "LongCat-Video-Avatar-1.5"
 MODEL_TYPE = os.environ.get("AVATAR_MODEL_TYPE", "avatar-v1.5")
 USE_INT8 = os.environ.get("AVATAR_USE_INT8", "1") == "1"
 USE_DISTILL = os.environ.get("AVATAR_USE_DISTILL", "1") == "1"
+USE_CPU_OFFLOAD = os.environ.get("AVATAR_USE_CPU_OFFLOAD", "1") == "1"
 REQUEST_TIMEOUT_SECONDS = int(os.environ.get("AVATAR_REQUEST_TIMEOUT_SECONDS", "7200"))
 
 NUM_COND_FRAMES = 13
@@ -200,8 +201,15 @@ class LongCatAvatarService:
             audio_feature_extractor=audio_feature_extractor,
             model_type=MODEL_TYPE,
         )
-        self.pipe.enable_model_cpu_offload(local_rank)
-        self.pipe.device = torch.device(local_rank)
+        device = torch.device(f"cuda:{local_rank}")
+        if USE_CPU_OFFLOAD:
+            self.pipe.enable_model_cpu_offload(local_rank)
+            self.pipe.device = device
+            print("[INFO] Avatar model loaded with CPU offload (lower VRAM, slower per request).")
+        else:
+            self.pipe.to(device)
+            self.pipe.audio_encoder = self.pipe.audio_encoder.to(device)
+            print("[INFO] Avatar model loaded on GPU (weights stay resident for faster repeat requests).")
         print("[INFO] Avatar model loaded and ready.")
 
     # ------------------------------------------------------------------ #
@@ -261,14 +269,16 @@ class LongCatAvatarService:
             speech_array = np.append(speech_array, [0.0] * added_sample_nums)
 
         # audio embedding
-        pipe.audio_encoder = pipe.audio_encoder.to(f"cuda:{local_rank}")
+        if USE_CPU_OFFLOAD:
+            pipe.audio_encoder = pipe.audio_encoder.to(f"cuda:{local_rank}")
         full_audio_emb = pipe.get_audio_embedding(
             speech_array, fps=SAVE_FPS * AUDIO_STRIDE, device=local_rank, sample_rate=sr, model_type=MODEL_TYPE
         )
         if torch.isnan(full_audio_emb).any():
             raise ValueError("broken audio embedding with nan values")
-        pipe.audio_encoder = pipe.audio_encoder.to("cpu")
-        torch_gc()
+        if USE_CPU_OFFLOAD:
+            pipe.audio_encoder = pipe.audio_encoder.to("cpu")
+            torch_gc()
 
         indices = torch.arange(2 * 2 + 1) - 2
         audio_start_idx = 0
@@ -301,7 +311,8 @@ class LongCatAvatarService:
         video = [(output[i] * 255).astype(np.uint8) for i in range(output.shape[0])]
         video = [PIL.Image.fromarray(img) for img in video]
         del output
-        torch_gc()
+        if USE_CPU_OFFLOAD:
+            torch_gc()
 
         if num_segments > 1:
             width, height = video[0].size
@@ -333,7 +344,7 @@ class LongCatAvatarService:
                     generator=generator,
                     output_type="both",
                     use_kv_cache=True,
-                    offload_kv_cache=True,
+                    offload_kv_cache=USE_CPU_OFFLOAD,
                     enhance_hf=True if not USE_DISTILL else False,
                     audio_emb=audio_emb,
                     ref_latent=ref_latent,
@@ -349,7 +360,8 @@ class LongCatAvatarService:
 
                 all_generated_frames.extend(new_video[NUM_COND_FRAMES:])
                 current_video = new_video
-                torch_gc()
+                if USE_CPU_OFFLOAD:
+                    torch_gc()
 
             frames = all_generated_frames
         else:
