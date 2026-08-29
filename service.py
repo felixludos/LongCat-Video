@@ -241,8 +241,8 @@ class LongCatAvatarService:
 
         if USE_DISTILL and MODEL_TYPE == "avatar-v1.5":
             num_inference_steps = 8
-            text_guidance_scale = 1.0
-            audio_guidance_scale = 1.0
+        #     text_guidance_scale = 1.0
+        #     audio_guidance_scale = 1.0
 
         height, width = resolution_to_size(resolution)
 
